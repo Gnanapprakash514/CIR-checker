@@ -1,0 +1,35 @@
+"""FastAPI application entrypoint for the FileSure CIN & LLPIN Checker."""
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+from app.api.v1.routes import router as v1_router
+from app.core.config import get_settings
+
+
+def create_app() -> FastAPI:
+    """Create and configure the FastAPI application."""
+    settings = get_settings()
+
+    app = FastAPI(
+        title=settings.app_name,
+        version=settings.app_version,
+        description=(
+            "Offline CIN & LLPIN format checker API implementing official MCA "
+            "structure, RoC lookup tables, and statutory cross-field rules."
+        ),
+    )
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.cors_origins,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    app.include_router(v1_router, prefix=settings.api_v1_prefix)
+    return app
+
+
+app = create_app()

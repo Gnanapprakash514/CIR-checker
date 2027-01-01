@@ -1,417 +1,301 @@
+import { useEffect, useMemo, useRef, type KeyboardEvent, type RefObject } from 'react';
 import {
-  useRef,
-  useState,
-  type ChangeEvent,
-  type DragEvent,
-  type KeyboardEvent,
-  type RefObject,
-} from 'react';
-import { AlertTriangle, FileText, SlidersHorizontal, Upload, X } from 'lucide-react';
+  AlertTriangle,
+  ClipboardPaste,
+  FileSpreadsheet,
+  FileText,
+  Loader2,
+  Trash2,
+} from 'lucide-react';
 
-import type { ParseMode } from '../types/checker';
-
-const MAX_UPLOAD_BYTES = 5 * 1024 * 1024; // 5 MB guardrail
+import type { FileExtractionResult } from '../utils/spreadsheet';
+import { FileDrop } from './FileDrop';
 
 export interface InputPanelProps {
-  value: string;
-  nonEmptyLineCount: number;
-  parseMode: ParseMode;
-  strictListingMode: boolean;
+  pastedText: string;
+  pastedLineCount: number;
+  activeLineCount: number;
+  isValidating: boolean;
+  hasStaleResults: boolean;
   lastEvalMs: number | null;
   lastCheckedLines: number | null;
   batchError: string | null;
+  loadedFile: FileExtractionResult | null;
+  uploadError: string | null;
   fileInputRef?: RefObject<HTMLInputElement | null>;
-  onChange: (value: string) => void;
-  onCheck: (overrideText?: string) => void;
+  onPastedChange: (value: string) => void;
+  onCheck: () => void;
   onClear: () => void;
-  onParseModeChange: (mode: ParseMode) => void;
-  onStrictListingModeChange: (strict: boolean) => void;
-  onFileLoaded?: (fileName: string, lineCount: number) => void;
-}
-
-const PARSE_MODE_OPTIONS: ReadonlyArray<{ value: ParseMode; label: string; hint: string }> = [
-  {
-    value: 'conservative',
-    label: 'Conservative',
-    hint: 'Reconstructs segment-aligned CIN spaces and hyphen-spaced LLPINs; flags ambiguous spacing.',
-  },
-  {
-    value: 'strict',
-    label: 'Strict',
-    hint: 'Rejects any internal whitespace, Unicode dashes, or invisible characters.',
-  },
-];
-
-const PARSE_MODE_LABELS: Record<ParseMode, string> = {
-  conservative: 'Conservative',
-  strict: 'Strict',
-};
-
-function countLines(text: string): number {
-  if (!text) return 0;
-  let count = 0;
-  const lines = text.split(/\r\n|\r|\n/);
-  for (let i = 0; i < lines.length; i += 1) {
-    if (lines[i].trim().length > 0) count += 1;
-  }
-  return count;
+  onUploadError: (message: string | null) => void;
+  onFileExtracted: (result: FileExtractionResult) => void;
+  onClearFile: () => void;
 }
 
 export function InputPanel({
-  value,
-  nonEmptyLineCount,
-  parseMode,
-  strictListingMode,
+  pastedText,
+  pastedLineCount,
+  activeLineCount,
+  isValidating,
+  hasStaleResults,
   lastEvalMs,
   lastCheckedLines,
   batchError,
-  fileInputRef: externalFileInputRef,
-  onChange,
+  loadedFile,
+  uploadError,
+  fileInputRef,
+  onPastedChange,
   onCheck,
   onClear,
-  onParseModeChange,
-  onStrictListingModeChange,
-  onFileLoaded,
+  onUploadError,
+  onFileExtracted,
+  onClearFile,
 }: InputPanelProps) {
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [isDragging, setIsDragging] = useState(false);
-  const [uploadError, setUploadError] = useState<string | null>(null);
-  const [uploadedFileName, setUploadedFileName] = useState<string | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const gutterRef = useRef<HTMLDivElement | null>(null);
 
-  const internalFileInputRef = useRef<HTMLInputElement | null>(null);
-  const activeFileInputRef = externalFileInputRef ?? internalFileInputRef;
-  const dragDepthRef = useRef(0);
+  // Build single text node for line numbers (fast even for 10,000 lines)
+  const gutterNumbers = useMemo(() => {
+    const rawLines = pastedText ? pastedText.split(/\r\n|\r|\n/).length : 1;
+    const count = Math.max(1, rawLines);
+    const nums: string[] = [];
+    for (let i = 1; i <= count; i += 1) {
+      nums.push(String(i));
+    }
+    return nums.join('\n');
+  }, [pastedText]);
+
+  // Auto-expand textarea height on mobile; desktop stretches both cards to identical height
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) {
+      return;
+    }
+    if (window.matchMedia('(min-width: 1024px)').matches) {
+      el.style.height = '';
+      return;
+    }
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 260)}px`;
+  }, [pastedText, loadedFile]);
+
+  const handleTextareaScroll = () => {
+    if (gutterRef.current && textareaRef.current) {
+      gutterRef.current.scrollTop = textareaRef.current.scrollTop;
+    }
+  };
+
+  const handlePasteFromClipboard = async () => {
+    try {
+      const text = await navigator.clipboard?.readText?.();
+      if (!text) {
+        textareaRef.current?.focus();
+        return;
+      }
+      const next = pastedText.trim().length > 0 ? `${pastedText.replace(/\s+$/, '')}\n${text}` : text;
+      onPastedChange(next);
+      textareaRef.current?.focus();
+    } catch {
+      textareaRef.current?.focus();
+    }
+  };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
+    if ((event.ctrlKey || event.metaKey) && event.key === 'Enter' && activeLineCount > 0 && !isValidating) {
       event.preventDefault();
       onCheck();
     }
   };
 
-  const processTxtFile = async (file: File) => {
-    setUploadError(null);
-    const lowerName = file.name.toLowerCase();
-    const isTxt = lowerName.endsWith('.txt') || file.type === 'text/plain';
-
-    if (!isTxt) {
-      setUploadError('Only plain text (.txt) files are supported. Paste identifiers directly or upload a .txt file.');
-      return;
-    }
-
-    if (file.size > MAX_UPLOAD_BYTES) {
-      setUploadError('File exceeds the 5 MB limit. Split it into smaller .txt files and try again.');
-      return;
-    }
-
-    try {
-      const content = await file.text();
-      const lines = countLines(content);
-      if (lines === 0) {
-        setUploadError(`"${file.name}" is empty. Upload a .txt file containing one CIN or LLPIN per line.`);
-        return;
-      }
-
-      setUploadedFileName(file.name);
-      onChange(content);
-      onCheck(content);
-      onFileLoaded?.(file.name, lines);
-    } catch {
-      setUploadError('Unable to read the selected file. Please try again.');
-    }
-  };
-
-  const handleFileChange = (event: ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    event.target.value = '';
-    if (file) {
-      void processTxtFile(file);
-    }
-  };
-
-  const handleDragEnter = (event: DragEvent<HTMLElement>) => {
-    event.preventDefault();
-    event.stopPropagation();
-    dragDepthRef.current += 1;
-    setIsDragging(true);
-  };
-
-  const handleDragOver = (event: DragEvent<HTMLElement>) => {
-    event.preventDefault();
-    event.stopPropagation();
-    if (!isDragging) {
-      setIsDragging(true);
-    }
-  };
-
-  const handleDragLeave = (event: DragEvent<HTMLElement>) => {
-    event.preventDefault();
-    event.stopPropagation();
-    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
-    if (dragDepthRef.current === 0) {
-      setIsDragging(false);
-    }
-  };
-
-  const handleDrop = (event: DragEvent<HTMLElement>) => {
-    event.preventDefault();
-    event.stopPropagation();
-    dragDepthRef.current = 0;
-    setIsDragging(false);
-
-    const file = event.dataTransfer.files?.[0];
-    if (file) {
-      void processTxtFile(file);
-    }
-  };
-
-  const handleTextChange = (next: string) => {
-    setUploadError(null);
-    if (next.length === 0) {
-      setUploadedFileName(null);
-    }
-    onChange(next);
-  };
-
-  const handleClearAll = () => {
-    setUploadError(null);
-    setUploadedFileName(null);
-    onClear();
-  };
-
-  const activeModeMeta = PARSE_MODE_OPTIONS.find((opt) => opt.value === parseMode);
-  const displayError = uploadError ?? batchError;
+  const hasAnyInput = loadedFile !== null || pastedText.length > 0;
+  const isSpreadsheet =
+    loadedFile?.extension === '.xls' ||
+    loadedFile?.extension === '.xlsx' ||
+    loadedFile?.extension === '.csv';
 
   return (
-    <section
-      aria-label="Identifier Input"
-      onDragEnter={handleDragEnter}
-      onDragOver={handleDragOver}
-      onDragLeave={handleDragLeave}
-      onDrop={handleDrop}
-      className={`overflow-hidden rounded-xl border bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)] transition-colors ${
-        isDragging ? 'border-blue-500 ring-2 ring-blue-500/20' : 'border-slate-200/90'
-      }`}
-    >
-      {/* Hidden .txt file picker */}
-      <input
-        ref={activeFileInputRef}
-        type="file"
-        accept=".txt,text/plain"
-        onChange={handleFileChange}
-        className="hidden"
-        aria-label="Upload .txt file"
-      />
+    <section aria-label="Identifier entry" className="space-y-4">
+      {/* Side-by-side on desktop (lg+) with OR divider and equal size, stacked on mobile */}
+      <div className="grid grid-cols-1 gap-3 lg:grid-cols-[1fr_auto_1fr] lg:items-stretch lg:gap-4">
+        {/* Paste Box Card */}
+        <div className="flex flex-col rounded-xl border border-border bg-surface p-4 sm:p-5">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <label htmlFor="identifier-input" className="text-sm font-semibold text-ink">
+              Paste CINs or LLPINs
+            </label>
+            <span
+              className="font-mono-tabular inline-flex items-center rounded-md border border-border bg-page px-2.5 py-0.5 text-xs font-medium text-muted"
+              aria-live="polite"
+            >
+              {loadedFile
+                ? 'File active'
+                : `${pastedLineCount.toLocaleString('en-US')} ${pastedLineCount === 1 ? 'line' : 'lines'}`}
+            </span>
+          </div>
 
-      {/* Top Bar */}
-      <div className="flex flex-col gap-2.5 px-4 pt-4 pb-3 sm:flex-row sm:items-center sm:justify-between sm:px-5">
-        <div className="flex flex-wrap items-center gap-2">
-          <label htmlFor="identifier-input" className="text-sm font-medium text-slate-900">
-            Enter CIN or LLPIN
-          </label>
-          <span className="font-mono-tabular inline-flex items-center rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600 ring-1 ring-inset ring-slate-200/80">
-            {nonEmptyLineCount.toLocaleString('en-US')}{' '}
-            {nonEmptyLineCount === 1 ? 'line' : 'lines'}
-          </span>
-          {uploadedFileName && (
-            <span className="inline-flex max-w-[200px] items-center gap-1 rounded-full bg-blue-50/90 px-2 py-0.5 text-[11px] font-medium text-[#1E3A8A] ring-1 ring-inset ring-blue-600/20">
-              <FileText className="h-3 w-3 shrink-0" strokeWidth={1.75} aria-hidden="true" />
-              <span className="truncate" title={uploadedFileName}>
-                {uploadedFileName}
-              </span>
+          {loadedFile ? (
+            <div className="flex min-h-[140px] flex-1 flex-col items-center justify-center gap-3 rounded-lg border border-border bg-page px-4 py-5 text-center lg:min-h-[168px]">
+              <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-border bg-surface text-primary">
+                {isSpreadsheet ? (
+                  <FileSpreadsheet className="h-5 w-5" strokeWidth={1.75} aria-hidden="true" />
+                ) : (
+                  <FileText className="h-5 w-5" strokeWidth={1.75} aria-hidden="true" />
+                )}
+              </div>
+              <div className="space-y-1">
+                <p className="text-sm font-semibold text-ink">
+                  Validating from uploaded file
+                </p>
+                <p className="max-w-xs text-xs leading-relaxed text-muted">
+                  <span className="font-medium text-ink break-all">{loadedFile.fileName}</span>{' '}
+                  is loaded with{' '}
+                  <span className="font-mono-tabular font-medium text-ink">
+                    {loadedFile.lineCount.toLocaleString('en-US')}
+                  </span>{' '}
+                  {loadedFile.lineCount === 1 ? 'entry' : 'entries'}. File contents stay out of this box.
+                </p>
+              </div>
               <button
                 type="button"
-                onClick={handleClearAll}
-                aria-label="Remove uploaded file"
-                className="ml-0.5 shrink-0 cursor-pointer rounded-full p-0.5 text-[#1E3A8A]/70 transition hover:bg-blue-100 hover:text-[#1E3A8A]"
+                onClick={onClearFile}
+                className="inline-flex min-h-[44px] cursor-pointer items-center justify-center rounded-lg border border-border bg-surface px-4 text-xs font-semibold text-primary transition-colors hover:border-primary"
               >
-                <X className="h-2.5 w-2.5" strokeWidth={2.25} aria-hidden="true" />
+                Switch to pasting manually
               </button>
-            </span>
-          )}
-        </div>
-
-        <button
-          type="button"
-          onClick={() => activeFileInputRef.current?.click()}
-          className="inline-flex cursor-pointer items-center justify-center gap-1.5 self-start rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-[0_1px_1px_rgba(15,23,42,0.03)] transition hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900 sm:self-auto"
-        >
-          <Upload className="h-[14px] w-[14px] text-slate-500" strokeWidth={1.75} aria-hidden="true" />
-          Upload .txt
-        </button>
-      </div>
-
-      {/* Inset Monospace Editor */}
-      <div className="px-4 pb-4 sm:px-5">
-        <div className="relative">
-          <textarea
-            id="identifier-input"
-            value={value}
-            onChange={(event) => handleTextChange(event.target.value)}
-            onKeyDown={handleKeyDown}
-            spellCheck={false}
-            autoComplete="off"
-            placeholder={'Paste one CIN or LLPIN per line (single or multiple):\nL17110MH1973PLC019786\nU62013MH2023PTC411571\nAAA-1234'}
-            className={`editor-scroll min-h-[150px] max-h-[280px] w-full resize-y rounded-lg border px-3.5 py-3 font-mono text-[13px] leading-6 text-slate-900 placeholder:text-slate-400 transition focus:bg-white focus:ring-2 focus:ring-blue-600/20 focus:outline-none ${
-              isDragging
-                ? 'border-dashed border-blue-500 bg-blue-50/40'
-                : 'border-slate-200 bg-slate-50/60 focus:border-blue-600'
-            }`}
-          />
-          {isDragging && (
-            <div className="pointer-events-none absolute inset-0 flex items-center justify-center rounded-lg bg-blue-50/85 text-xs font-medium text-[#1E3A8A]">
-              <div className="flex items-center gap-2 rounded-lg border border-blue-200 bg-white px-4 py-2 shadow-xs">
-                <Upload className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
-                Drop your .txt file here
-              </div>
             </div>
-          )}
-        </div>
-
-        <p className="mt-2 text-[11px] text-slate-400">
-          One identifier per line — paste directly or drag &amp; drop a <span className="font-mono text-slate-500">.txt</span> file (max 5 MB, up to 10,000 lines).
-        </p>
-
-        {displayError && (
-          <div
-            role="alert"
-            className="mt-2.5 flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50/80 px-3 py-2 text-xs font-medium text-rose-700"
-          >
-            <AlertTriangle
-              className="mt-0.5 h-[15px] w-[15px] shrink-0 text-rose-600"
-              strokeWidth={1.75}
-              aria-hidden="true"
-            />
-            <span>{displayError}</span>
-          </div>
-        )}
-
-        {nonEmptyLineCount > 1000 && (
-          <p className="mt-2.5 flex items-center gap-1.5 text-xs text-amber-800">
-            <AlertTriangle
-              className="h-[14px] w-[14px] shrink-0 text-amber-600"
-              strokeWidth={1.75}
-              aria-hidden="true"
-            />
-            <span>
-              Auto-check pauses above 1,000 lines — click{' '}
-              <strong className="font-medium text-amber-900">Check Identifiers</strong> to run.
-            </span>
-          </p>
-        )}
-      </div>
-
-      {/* Collapsible Settings Drawer */}
-      {settingsOpen && (
-        <div className="border-t border-slate-100 bg-slate-50/70 px-4 py-3.5 sm:px-5">
-          <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-            <div className="flex flex-col gap-1.5">
-              <div className="flex flex-wrap items-center gap-3">
-                <span className="text-xs font-medium text-slate-700">Parse mode</span>
-                <div
-                  role="radiogroup"
-                  aria-label="Parse mode"
-                  className="inline-flex rounded-lg border border-slate-200 bg-slate-100/90 p-0.5"
+          ) : (
+            <div className="flex flex-1 flex-col overflow-hidden rounded-lg border border-border bg-page transition-colors focus-within:border-primary focus-within:bg-surface focus-within:ring-2 focus-within:ring-primary/20">
+              {/* Editor Toolbar */}
+              <div className="flex min-h-[44px] items-center justify-between gap-2 border-b border-border bg-page px-3">
+                <span className="text-xs font-medium text-muted">
+                  One identifier per line
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void handlePasteFromClipboard()}
+                  aria-label="Paste from clipboard"
+                  className="inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-md border border-border bg-surface px-2.5 text-xs font-semibold text-primary transition-colors hover:border-primary"
                 >
-                  {PARSE_MODE_OPTIONS.map((option) => {
-                    const isActive = parseMode === option.value;
-                    return (
-                      <button
-                        key={option.value}
-                        type="button"
-                        role="radio"
-                        aria-checked={isActive}
-                        onClick={() => onParseModeChange(option.value)}
-                        className={`cursor-pointer rounded-md px-3 py-1 text-xs font-medium transition ${
-                          isActive
-                            ? 'bg-white text-slate-900 shadow-[0_1px_2px_rgba(15,23,42,0.08)]'
-                            : 'text-slate-600 hover:text-slate-900'
-                        }`}
-                      >
-                        {option.label}
-                      </button>
-                    );
-                  })}
+                  <ClipboardPaste className="h-3.5 w-3.5 shrink-0" strokeWidth={2} aria-hidden="true" />
+                  <span>Paste</span>
+                </button>
+              </div>
+
+              {/* Gutter + Textarea */}
+              <div className="flex min-h-[68px] flex-1 lg:min-h-[144px]">
+                <div
+                  ref={gutterRef}
+                  aria-hidden="true"
+                  className="font-mono-tabular max-h-[260px] w-10 shrink-0 select-none overflow-hidden border-r border-border/80 bg-page px-2 py-2.5 text-right font-mono text-xs leading-6 text-muted/75 whitespace-pre lg:max-h-[260px] lg:py-3"
+                >
+                  {gutterNumbers}
                 </div>
-              </div>
-              {activeModeMeta && (
-                <p className="text-[11px] leading-snug text-slate-500">{activeModeMeta.hint}</p>
-              )}
-            </div>
-
-            <div className="flex items-start justify-between gap-4 border-t border-slate-200/70 pt-3 lg:border-t-0 lg:border-l lg:pt-0 lg:pl-5">
-              <div className="space-y-0.5">
-                <span id="strict-listing-label" className="block text-xs font-medium text-slate-700">
-                  Strict Listing Rules (L + PTC)
-                </span>
-                <span className="block max-w-[300px] text-[11px] leading-snug text-slate-500">
-                  Reject Listed (&apos;L&apos;) paired with private types. Off allows legacy debt-listed with a warning.
-                </span>
-              </div>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={strictListingMode}
-                aria-labelledby="strict-listing-label"
-                onClick={() => onStrictListingModeChange(!strictListingMode)}
-                className={`relative mt-0.5 inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition-colors ${
-                  strictListingMode ? 'bg-[#1E3A8A]' : 'bg-slate-300'
-                }`}
-              >
-                <span
-                  className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform ${
-                    strictListingMode ? 'translate-x-[18px]' : 'translate-x-[3px]'
-                  }`}
+                <textarea
+                  ref={textareaRef}
+                  id="identifier-input"
+                  rows={2}
+                  value={pastedText}
+                  onChange={(event) => onPastedChange(event.target.value)}
+                  onScroll={handleTextareaScroll}
+                  onKeyDown={handleKeyDown}
+                  spellCheck={false}
+                  autoComplete="off"
+                  placeholder="Enter a CIN or LLPIN on each line"
+                  className="editor-scroll min-h-[68px] max-h-[260px] w-full flex-1 resize-none overflow-y-auto bg-transparent px-3 py-2.5 font-mono text-sm leading-6 text-ink placeholder:text-muted/75 focus:outline-none focus-visible:outline-none lg:min-h-[144px] lg:max-h-[260px] lg:py-3"
                 />
-              </button>
+              </div>
             </div>
-          </div>
-        </div>
-      )}
+          )}
 
-      {/* Bottom Action Bar */}
-      <div className="flex flex-col gap-3 border-t border-slate-100 bg-slate-50/50 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-5">
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setSettingsOpen((prev) => !prev)}
-            aria-expanded={settingsOpen}
-            className="inline-flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1 text-xs font-medium text-slate-600 transition hover:bg-slate-200/60 hover:text-slate-900"
-          >
-            <SlidersHorizontal className="h-[15px] w-[15px]" strokeWidth={1.75} aria-hidden="true" />
-            <span>Settings</span>
-            <span className="rounded-full bg-white px-2 py-0.5 text-[11px] font-normal text-slate-500 ring-1 ring-inset ring-slate-200">
-              {PARSE_MODE_LABELS[parseMode]} · {strictListingMode ? 'Strict L/U' : 'Legacy L/U'}
+          <p className="mt-2.5 text-xs text-muted">
+            Up to 10,000 non-empty lines. Press Ctrl/Cmd + Enter to validate.
+          </p>
+
+          {batchError && (
+            <div
+              role="alert"
+              className="mt-3 flex items-start gap-2 rounded-lg border border-invalid-fg/25 bg-invalid-bg px-3 py-2.5 text-xs font-medium text-invalid-fg"
+            >
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" strokeWidth={2} aria-hidden="true" />
+              <span className="min-w-0 break-words">
+                <strong className="font-semibold">Batch error:</strong> {batchError}
+              </span>
+            </div>
+          )}
+        </div>
+
+        {/* OR Divider */}
+        <div
+          aria-hidden="true"
+          className="flex flex-row items-center justify-center gap-3 py-1 lg:flex-col lg:self-stretch lg:py-4"
+        >
+          <span className="h-px flex-1 bg-border lg:h-auto lg:w-px" />
+          <span className="rounded-full border border-border bg-surface px-3 py-1 text-[11px] font-bold uppercase tracking-wider text-muted">
+            OR
+          </span>
+          <span className="h-px flex-1 bg-border lg:h-auto lg:w-px" />
+        </div>
+
+        {/* File Drop Card */}
+        <FileDrop
+          fileInputRef={fileInputRef}
+          loadedFile={loadedFile}
+          error={uploadError}
+          onError={onUploadError}
+          onFileExtracted={onFileExtracted}
+          onClearFile={onClearFile}
+        />
+      </div>
+
+      {/* Action Bar */}
+      <div className="flex flex-col gap-3 rounded-xl border border-border bg-surface px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-5">
+        <div className="flex min-h-[20px] flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted">
+          {hasStaleResults ? (
+            <span className="font-medium text-warning-fg">
+              Changes pending — click Validate identifiers to refresh results.
             </span>
-          </button>
-        </div>
-
-        <div className="flex flex-wrap items-center justify-end gap-2.5">
-          {lastEvalMs !== null && lastCheckedLines !== null && lastCheckedLines > 0 && (
-            <span className="font-mono-tabular text-xs text-slate-500">
-              {lastCheckedLines.toLocaleString('en-US')}{' '}
-              {lastCheckedLines === 1 ? 'line' : 'lines'} ·{' '}
+          ) : lastEvalMs !== null && lastCheckedLines !== null && lastCheckedLines > 0 ? (
+            <span className="font-mono-tabular">
+              Checked {lastCheckedLines.toLocaleString('en-US')}{' '}
+              {lastCheckedLines === 1 ? 'entry' : 'entries'} ·{' '}
               {lastEvalMs < 1 ? '<1' : Math.round(lastEvalMs)} ms
             </span>
+          ) : loadedFile ? (
+            <span>
+              Ready to validate{' '}
+              <strong className="font-mono-tabular font-semibold text-ink">
+                {loadedFile.lineCount.toLocaleString('en-US')}
+              </strong>{' '}
+              {loadedFile.lineCount === 1 ? 'entry' : 'entries'} from file.
+            </span>
+          ) : (
+            <span>Ready to validate when you click the button.</span>
           )}
+        </div>
 
-          {value.length > 0 && (
+        <div className="flex w-full items-center gap-2.5 sm:w-auto">
+          {hasAnyInput && (
             <button
               type="button"
-              onClick={handleClearAll}
-              className="cursor-pointer rounded-lg px-3 py-2 text-xs font-medium text-slate-600 transition hover:bg-slate-200/60 hover:text-slate-900"
+              onClick={onClear}
+              disabled={isValidating}
+              className="inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-border bg-surface px-3.5 text-sm font-medium text-ink transition-colors hover:border-primary disabled:cursor-not-allowed disabled:opacity-45"
             >
-              Clear
+              <Trash2 className="h-4 w-4 text-muted" strokeWidth={2} aria-hidden="true" />
+              <span>Clear</span>
             </button>
           )}
 
           <button
             type="button"
-            onClick={() => onCheck()}
-            disabled={nonEmptyLineCount === 0}
-            className="inline-flex cursor-pointer items-center justify-center rounded-lg bg-[#1E3A8A] px-4 py-2 text-sm font-medium text-white shadow-xs transition hover:bg-[#1E40AF] active:bg-[#1D4ED8] disabled:cursor-not-allowed disabled:bg-slate-300"
+            onClick={onCheck}
+            disabled={activeLineCount === 0 || isValidating}
+            aria-busy={isValidating}
+            className="inline-flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-2 rounded-lg bg-primary px-5 text-sm font-semibold text-white transition-colors hover:bg-primary-hover disabled:cursor-not-allowed disabled:bg-border disabled:text-muted sm:flex-none"
           >
-            Check Identifiers
+            {isValidating && (
+              <Loader2 className="h-4 w-4 animate-spin shrink-0" strokeWidth={2} aria-hidden="true" />
+            )}
+            <span>{isValidating ? 'Validating…' : 'Validate identifiers'}</span>
           </button>
         </div>
       </div>

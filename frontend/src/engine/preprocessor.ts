@@ -15,7 +15,7 @@ const INVISIBLE_RE = /[\u200B-\u200D\uFEFF\u00AD]/g;
 const UNICODE_SPACE_RE = /[\u00A0\u2000-\u200A\u202F\u3000]/g;
 const UNICODE_DASH_RE = /[\u2010-\u2015\u2212]/g;
 const WHITESPACE_SPLIT_RE = /\s+/;
-const PREFIX_LABEL_RE = /^(?:CIN|LLPIN)(?:\s*:\s*|\s+-\s*)(.+)$/i;
+const PREFIX_LABEL_RE = /^(?:CIN|CPIN|LLPIN)(?:\s*:\s*|\s+-\s*)(.+)$/i;
 const HYPHEN_SPACED_LLPIN_RE = /\b([A-Z]{3})\s*-\s*([0-9]{4})\b/g;
 const STANDALONE_CIN_RE = /^[A-Z0-9]{21}$/;
 const STANDALONE_LLPIN_RE = /^[A-Z]{3}-?[0-9]{4}$/;
@@ -81,14 +81,14 @@ function processLine(
   const baseWarnings: DiagnosticMessage[] = [...lineWarnings];
   let working = originalInput;
 
-  // Strip optional leading CIN:/LLPIN:/CIN - labels in non-strict modes
+  // Strip optional leading CIN:/CPIN:/LLPIN: (or - ) labels in non-strict modes
   if (parseMode !== 'strict') {
     const labelMatch = PREFIX_LABEL_RE.exec(working);
     if (labelMatch) {
       working = labelMatch[1].trim();
       baseWarnings.push({
         code: 'PREFIX_LABEL_IGNORED',
-        message: 'Leading CIN/LLPIN label prefix was stripped before validation.',
+        message: 'Leading CIN/CPIN/LLPIN label prefix was stripped before validation.',
         segment: 'prefix',
       });
     }

@@ -356,4 +356,23 @@ describe('Deduplication, line numbers, guardrails & performance', () => {
     expect(res.summary.total_items).toBe(2500);
     expect(elapsedMs).toBeLessThan(250);
   });
+
+  it('strips CPIN label prefix in conservative mode and rejects it in strict mode', () => {
+    const conservative = checkBatch('cpin: L17110MH1973PLC019786\nCPIN - AAA-1234', {
+      parseMode: 'conservative',
+      currentYear: TEST_YEAR,
+    });
+    expect(conservative.results[0].validation_state).toBe('VALID_UNVERIFIED');
+    expect(conservative.results[0].normalised_id).toBe('L17110MH1973PLC019786');
+    expect(conservative.results[0].warnings.some((w) => w.code === 'PREFIX_LABEL_IGNORED')).toBe(true);
+    expect(conservative.results[1].validation_state).toBe('VALID_UNVERIFIED');
+    expect(conservative.results[1].normalised_id).toBe('AAA-1234');
+    expect(conservative.results[1].warnings.some((w) => w.code === 'PREFIX_LABEL_IGNORED')).toBe(true);
+
+    const strict = checkBatch('cpin: L17110MH1973PLC019786', {
+      parseMode: 'strict',
+      currentYear: TEST_YEAR,
+    });
+    expect(strict.results[0].validation_state).toBe('INVALID');
+  });
 });

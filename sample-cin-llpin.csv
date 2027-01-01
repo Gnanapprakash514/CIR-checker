@@ -1,0 +1,33 @@
+Company Name,CIN / LLPIN,Notes
+Synthetic Public Co MH,L17110MH1973PLC019786,Valid listed PLC (Maharashtra)
+Synthetic Private Co MH,U62013MH2023PTC411571,Valid unlisted PTC (Maharashtra)
+Synthetic Advisory LLP,AAA-1234,Valid LLPIN
+Synthetic Tech Co KA,U72900KA2020PTC100001,Valid unlisted PTC (Karnataka)
+Synthetic Pune Co,U62011PN2026PTC210001,Valid Feb 2026 RoC Pune
+Synthetic Coimbatore Co,U29100TZ2026PTC041002,Valid Feb 2026 RoC Coimbatore
+Synthetic Delhi II Co,U74999DC2026PTC092003,Valid Feb 2026 RoC Delhi-II
+Synthetic Mumbai II Co,U67190MR2026PLC053004,Valid listed PLC (RoC Mumbai-II)
+Synthetic Nagpur Co,U45200ME2026PTC064005,Valid Feb 2026 RoC Nagpur
+Synthetic UP II Co,U51909UW2026PTC075006,Valid Feb 2026 RoC UP-II
+Synthetic Kolkata II Co,U15122WR2026PTC086007,Valid Feb 2026 RoC Kolkata-II
+Synthetic One Person Co,U72900DL2020OPC123456,Valid OPC
+Synthetic Pre-2014 OPC,U01110DL2012OPC000001,Valid with pre-2014 OPC warning
+Synthetic Listed OPC,L72900KA2020OPC123456,Invalid (OPC cannot be Listed)
+Synthetic Listed Private,L62013MH2023PTC411571,Invalid in strict listing mode
+Synthetic Spaced CIN,L17110 MH 1973 PLC 019786,Reconstructed in Conservative mode
+Synthetic Ambiguous CIN,L17 110MH1973PLC019786,Ambiguous spacing
+Synthetic Duplicate Row,L17110MH1973PLC019786,Duplicate of row 1
+Synthetic Partners LLP,AAB-5678,Valid LLPIN
+Synthetic Spaced LLPIN,AAC 9012,Ambiguous spaced LLPIN
+Synthetic Bad Length,INVALID-ID,Invalid length
+Synthetic Zero Reg No,U72900KA2020PTC000000,Invalid registration number
+Synthetic Invalid State,U72900XX2020PTC123456,Invalid state code
+Synthetic Future Year,U72900KA2099PTC123456,Invalid year
+Synthetic PAN Lookalike,ABCDE1234F,Lookalike PAN
+Synthetic Govt Co,L40101DL1990GOI000123,Valid listed Central Govt Co
+Synthetic State Govt Co,U40100TG2018SGC000456,Valid State Govt Co (Telangana)
+Synthetic Section 8 Co,U85100WB2019NPL000789,Valid NPL (Section 8)
+Synthetic Gujarat PLC,L24230GJ1995PLC025001,Valid listed PLC (Gujarat)
+Synthetic Tamil Nadu PTC,U72200TN2017PTC112233,Valid unlisted PTC (Tamil Nadu)
+Synthetic Rajasthan PTC,U55101RJ2015PTC045678,Valid unlisted PTC (Rajasthan)
+Synthetic Capital LLP,AAD-3456,Valid LLPIN
